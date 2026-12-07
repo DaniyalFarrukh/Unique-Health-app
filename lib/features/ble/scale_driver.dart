@@ -7,6 +7,7 @@ import 'package:universal_ble/universal_ble.dart';
 import '../../core/models/scale_models.dart';
 import '../../core/services/bia_calculator.dart';
 import 'ble_protocol.dart';
+import 'torre_protocol.dart';
 
 enum ScaleSessionPhase {
   idle,
@@ -261,6 +262,9 @@ class UniversalBleScaleDriver implements ScaleDriver {
   StreamSubscription<BleDevice>? _scanSub;
   StreamSubscription<Uint8List>? _notifySub;
   StreamSubscription<Uint8List>? _indicateSub;
+  StreamSubscription<Uint8List>? _torreLiveSub;
+  final _torre = TorreMeasurementAccumulator();
+  bool _torreDone = false;
   final Map<String, DiscoveredScale> _found = {};
   String? _activeDeviceId;
 
@@ -320,10 +324,15 @@ class UniversalBleScaleDriver implements ScaleDriver {
         final isSig = services.any(
           (s) => s.contains('181d') || s.contains('181b'),
         );
+        final isTorre = lower.startsWith('cf2005') ||
+            services.any((s) => s.contains('fff0')) ||
+            bleDevice.manufacturerDataList.any(
+              (m) => m.companyId == TorreUuids.manufacturerId,
+            );
         if (!kIsWeb && !isLefu && !isSig && bleDevice.name == null) return;
 
         // Capture passive advertisement weight if broadcasted while scanning.
-        if (bleDevice.manufacturerDataList.isNotEmpty) {
+        if (!isTorre && bleDevice.manufacturerDataList.isNotEmpty) {
           final mData = bleDevice.manufacturerDataList.first.payload;
           final adKg = Ffb0FrameCodec.tryParsePassiveAdWeightKg(mData);
           if (adKg != null) {
@@ -342,11 +351,15 @@ class UniversalBleScaleDriver implements ScaleDriver {
           id: bleDevice.deviceId,
           name: name,
           rssi: bleDevice.rssi ?? -70,
-          protocolType:
-              isSig ? ScaleProtocolType.standardSig : ScaleProtocolType.lefuFfb0,
-          electrodeType: lower.contains('625') || lower.contains('8')
-              ? ScaleElectrodeType.eightElectrode
-              : ScaleElectrodeType.fourElectrode,
+          protocolType: isTorre
+              ? ScaleProtocolType.lefuTorreFff0
+              : isSig
+                  ? ScaleProtocolType.standardSig
+                  : ScaleProtocolType.lefuFfb0,
+          electrodeType:
+              isTorre || lower.contains('625') || lower.contains('8')
+                  ? ScaleElectrodeType.eightElectrode
+                  : ScaleElectrodeType.fourElectrode,
         );
 
         _controller.add(
@@ -416,7 +429,9 @@ class UniversalBleScaleDriver implements ScaleDriver {
       final services = await UniversalBle.discoverServices(device.id);
       final serviceIds = services.map((s) => s.uuid.toLowerCase()).toSet();
 
-      if (serviceIds.contains(ScaleBleUuids.lefuService)) {
+      if (serviceIds.contains(TorreUuids.service)) {
+        await _runTorreSession(device, profile);
+      } else if (serviceIds.contains(ScaleBleUuids.lefuService)) {
         await _runLefuSession(device, profile, unit);
       } else if (serviceIds.contains(ScaleBleUuids.bodyCompositionService)) {
         await _runSigBodyCompositionSession(device, profile);
@@ -424,7 +439,7 @@ class UniversalBleScaleDriver implements ScaleDriver {
         await _runSigSession(device, profile);
       } else {
         throw StateError(
-          'Scale does not expose 0xFFB0, 0x181B, or 0x181D weight services.',
+          'Scale does not expose 0xFFF0, 0xFFB0, 0x181B, or 0x181D weight services.',
         );
       }
     } catch (e) {
@@ -538,6 +553,108 @@ class UniversalBleScaleDriver implements ScaleDriver {
     );
   }
 
+  /// Unique Health CF2005_G (Lefu Torre/Borre, service 0xFFF0).
+  ///
+  /// The scale streams on FFF3 without any handshake: live weight frames,
+  /// then impedance packets (0x02 encrypted, 0x03 plain segments) and the
+  /// heart rate, then a frame with the "measurement complete" flag.
+  Future<void> _runTorreSession(ScaleDevice device, UserProfile profile) async {
+    _torre.reset();
+    _torreDone = false;
+    for (final c in [TorreUuids.cmdChar, TorreUuids.dataChar]) {
+      try {
+        await UniversalBle.subscribeNotifications(
+            device.id, TorreUuids.service, c);
+      } catch (e) {
+        debugPrint('Torre: subscribe $c failed: $e');
+      }
+    }
+    await UniversalBle.subscribeNotifications(
+      device.id,
+      TorreUuids.service,
+      TorreUuids.liveChar,
+    );
+
+    await _torreLiveSub?.cancel();
+    _torreLiveSub = UniversalBle.characteristicValueStream(
+      device.id,
+      TorreUuids.liveChar,
+      serviceId: TorreUuids.service,
+    ).listen((bytes) => _onTorrePacket(bytes, device, profile));
+
+    _controller.add(
+      const ScaleSessionSnapshot(
+        phase: ScaleSessionPhase.measuringWeight,
+        progress: 0.3,
+        statusMessage: 'Step on the scale barefoot and hold the handles...',
+      ),
+    );
+  }
+
+  void _onTorrePacket(Uint8List bytes, ScaleDevice device, UserProfile profile) {
+    if (_torreDone) return;
+    final packet = TorreCodec.parse(bytes);
+    final complete = _torre.add(packet);
+    final frame = _torre.last;
+    if (frame == null) return;
+
+    if (complete) {
+      _torreDone = true;
+      final measurement = BiaCalculator.compute(
+        id: 'm_${DateTime.now().millisecondsSinceEpoch}',
+        profile: profile,
+        weightKg: frame.weightKg,
+        timestamp: DateTime.now(),
+        impedanceOhm: _torre.wholeBodyImpedanceOhm,
+        heartRateBpm: _torre.heartRateBpm,
+        deviceName: device.name,
+        includeSegmental: _torre.wholeBodyImpedanceOhm != null,
+      );
+      _controller.add(
+        ScaleSessionSnapshot(
+          phase: ScaleSessionPhase.completed,
+          liveWeightKg: measurement.weightKg,
+          progress: 1.0,
+          statusMessage: _torre.impedanceFailed
+              ? 'Weight recorded. Body composition failed: stand barefoot and hold both handles.'
+              : 'Measurement complete',
+          completedMeasurement: measurement,
+        ),
+      );
+      return;
+    }
+
+    if (packet is! TorreLivePacket) return;
+    if (frame.weightState == TorreWeightState.overload) {
+      _controller.add(
+        const ScaleSessionSnapshot(
+          phase: ScaleSessionPhase.error,
+          statusMessage: 'Overload',
+          errorMessage: 'The weight is above the scale\'s limit.',
+        ),
+      );
+      return;
+    }
+    final locked = frame.weightState == TorreWeightState.locked;
+    final analysing = locked &&
+        (frame.impedanceState == TorreSubState.measuring ||
+            frame.heartRateState == TorreSubState.measuring);
+    _controller.add(
+      ScaleSessionSnapshot(
+        phase: analysing
+            ? ScaleSessionPhase.measuringImpedance
+            : ScaleSessionPhase.measuringWeight,
+        liveWeightKg: frame.weightKg,
+        progress: analysing ? 0.75 : (locked ? 0.6 : 0.45),
+        statusMessage: analysing
+            ? 'Hold the handles steady, analysing body composition...'
+            : locked
+                ? 'Weight locked'
+                : 'Measuring weight...',
+      ),
+    );
+  }
+
   Future<void> _runSigSession(ScaleDevice device, UserProfile profile) async {
     await UniversalBle.subscribeIndications(
       device.id,
@@ -613,6 +730,7 @@ class UniversalBleScaleDriver implements ScaleDriver {
 
   @override
   Future<void> cancelWeighIn() async {
+    await _torreLiveSub?.cancel();
     await _notifySub?.cancel();
     await _indicateSub?.cancel();
     if (_activeDeviceId != null) {
@@ -627,6 +745,7 @@ class UniversalBleScaleDriver implements ScaleDriver {
   @override
   void dispose() {
     _scanSub?.cancel();
+    _torreLiveSub?.cancel();
     _notifySub?.cancel();
     _indicateSub?.cancel();
     _controller.close();
