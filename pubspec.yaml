@@ -43,6 +43,12 @@ dependencies:
   image_picker: ^1.2.4
   pdf: ^3.13.1
   printing: ^5.15.1
+  http: ^1.2.2
+  # Lefu official Bluetooth SDK (CF2005_G scale). Pinned to a tested commit.
+  pp_bluetooth_kit_flutter:
+    git:
+      url: https://github.com/LefuHengqi/pp_bluetooth_kit_flutter.git
+      ref: 800e76fae4cb4a6d27d5a9621759538b31d833fd
 
 dev_dependencies:
   flutter_test:
@@ -67,6 +73,8 @@ flutter:
   uses-material-design: true
   assets:
     - assets/images/welcome_hero.jpg
+    # Lefu SDK config: put lefu.config here (git-ignored, see config/README.md)
+    - config/
 
   # To add assets to your application, add an assets section, like this:
   # assets:

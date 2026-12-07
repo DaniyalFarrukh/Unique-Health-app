@@ -14,6 +14,13 @@ The app now talks to the real CF2005_G scale (8-electrode, BLE + Wi-Fi) through 
 - `02 …`: encrypted impedance, only usable with Lefu's calculation library.
 - `16 …`: impedance failed (a hand or foot lost contact).
 
+## Lefu SDK (official route)
+- `pp_bluetooth_kit_flutter` is added (pinned commit). `lib/features/ble/lefu/lefu_sdk_scale_driver.dart` uses it to scan, connect, sync time and unit, and read measurements.
+- On completion the encrypted 8-electrode impedances go to Lefu's cloud library (`lefu_cloud_calculator.dart`, AC 8-electrode, product 5 for CF2005_G). Its values replace the app's estimates; if the call fails the estimate is kept.
+- The SDK driver is used on Android/iOS when both are present: `config/lefu.config` (git-ignored, see `config/README.md`) and `--dart-define=LEFU_APP_SECRET=...`. Otherwise the app uses `UniversalBleScaleDriver` with the decoder below.
+- Status 2026-12-07: the AC_H8 cloud library is applied for and waiting for Lefu's approval (API answers 4016 until then).
+- Android: Lefu Maven repo added in `android/build.gradle.kts`, keep rules in `android/app/proguard-rules.pro`, and `kotlin.jvm.target.validation.mode=warning` in `gradle.properties` because the plugin mixes Java 11 and Kotlin 21 targets.
+
 ## What is real and what is estimated
 - Real from the scale: weight, heart rate, segment impedance, lock/complete/error states.
 - Estimated: body fat and the other composition metrics come from the app's own `BiaCalculator` using the measured impedance. They will not match the official Unique Health app.

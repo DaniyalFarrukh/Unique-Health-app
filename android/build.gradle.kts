@@ -2,6 +2,8 @@ allprojects {
     repositories {
         google()
         mavenCentral()
+        // Lefu SDK native libraries
+        maven { url = uri("https://raw.githubusercontent.com/LefuHengqi/PPBaseKit-Android/main") }
     }
 }
 

@@ -157,6 +157,7 @@ enum ScaleProtocolType {
   mock('Simulator'),
   lefuFfb0('Lefu / Unique 0xFFB0'),
   lefuTorreFff0('Unique Health CF2005 (0xFFF0)'),
+  lefuSdk('Lefu SDK'),
   standardSig('Bluetooth SIG 0x181D');
 
   const ScaleProtocolType(this.label);

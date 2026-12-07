@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../features/ble/lefu/lefu_config.dart';
+import '../../features/ble/lefu/lefu_sdk_scale_driver.dart';
 import '../../features/ble/scale_driver.dart';
 import '../models/scale_models.dart';
 import '../services/bia_calculator.dart';
@@ -885,7 +887,11 @@ class ScaleSessionNotifier extends Notifier<ScaleSessionSnapshot> {
       _sub?.cancel();
       _driver?.dispose();
       _lastUseSimulator = useSim;
-      _driver = useSim ? MockScaleDriver() : UniversalBleScaleDriver();
+      _driver = useSim
+          ? MockScaleDriver()
+          : LefuConfig.sdkReady
+              ? LefuSdkScaleDriver()
+              : UniversalBleScaleDriver();
       _sub = _driver!.sessionStream.listen((snapshot) {
         state = snapshot;
         if (snapshot.phase == ScaleSessionPhase.completed &&

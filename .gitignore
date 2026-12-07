@@ -46,3 +46,6 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
+
+# Lefu SDK config (tied to our Lefu account, keep out of this public repo)
+config/lefu.config
